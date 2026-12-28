@@ -1,0 +1,48 @@
+# Binaries & build artifacts
+bin/
+dist/
+build/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go
+coverage
+coverage.out
+coverage.html
+
+# Node / Frontend
+node_modules/
+apps/web/dist/
+apps/web/.vite/
+apps/web/test-results/
+apps/web/playwright-report/
+*.local
+
+# Agent state & credentials
+.pulseops-agent/
+machine_id
+runtime_credential
+*.jsonl
+*.jsonl.tmp
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs & temp
+*.log
+tmp/
