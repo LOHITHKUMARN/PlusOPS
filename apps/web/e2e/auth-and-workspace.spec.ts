@@ -37,10 +37,11 @@ test.describe('PulseOps Phase 1.5 E2E', () => {
     await page.reload();
     await expect(page.getByText('PulseOps Overview')).toBeVisible();
 
-    // 5. Create Workspace
+    // 5. Create Workspace and switch active workspace in header
     await page.getByPlaceholder('New workspace name').fill('QA Staging');
     await page.getByRole('button', { name: 'Add' }).click();
-    await expect(page.getByText('QA Staging')).toBeVisible();
+    await expect(page.getByText('QA Staging', { exact: true })).toBeVisible();
+    await page.getByLabel('Active workspace').selectOption({ label: 'QA Staging (staging)' });
 
     // 6. Assign role to existing user
     await page.getByPlaceholder('Existing user email').fill(memberEmail);
