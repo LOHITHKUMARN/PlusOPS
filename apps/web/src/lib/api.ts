@@ -55,11 +55,17 @@ export interface HostSummary {
   arch: string;
   ip_address: string;
   cpu_cores: number;
+  physical_cores: number;
   total_memory_bytes: number;
+  swap_total_bytes: number;
   status: 'online' | 'stale' | 'offline';
   last_seen_at: string;
+  agent_version: string;
+  buffer_depth: number;
+  dropped_samples: number;
   cpu_usage_pct: number;
   memory_used_pct: number;
+  swap_used_pct: number;
   disk_used_pct: number;
   net_rx_bytes_sec: number;
   net_tx_bytes_sec: number;
@@ -72,6 +78,8 @@ export interface HostMetricSample {
   cpu_usage_pct: number;
   memory_used_pct: number;
   memory_used_bytes: number;
+  swap_used_pct?: number;
+  swap_used_bytes?: number;
   disk_used_pct: number;
   disk_read_bytes_sec: number;
   disk_write_bytes_sec: number;
@@ -277,10 +285,14 @@ export const api = {
   listHosts: (orgId: string, wsId: string) =>
     request<{ hosts: HostSummary[] }>(`/api/v1/organizations/${orgId}/workspaces/${wsId}/hosts`),
 
-  getHostMetrics: (orgId: string, wsId: string, hostId: string) =>
-    request<{ samples: HostMetricSample[] }>(
-      `/api/v1/organizations/${orgId}/workspaces/${wsId}/hosts/${hostId}/metrics`,
-    ),
+  getHostMetrics: (orgId: string, wsId: string, hostId: string, fromISO?: string, toISO?: string, limit = 120) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (fromISO) params.set('from', fromISO);
+    if (toISO) params.set('to', toISO);
+    return request<{ samples: HostMetricSample[] }>(
+      `/api/v1/organizations/${orgId}/workspaces/${wsId}/hosts/${hostId}/metrics?${params.toString()}`,
+    );
+  },
 
   revokeHostCredential: (orgId: string, wsId: string, hostId: string) =>
     request<{ message: string }>(

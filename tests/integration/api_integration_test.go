@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 	"github.com/redis/go-redis/v9"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/postgres"
@@ -754,5 +755,74 @@ func TestAgentIngestionAndHostIsolation(t *testing.T) {
 	deleted, err := cleanupFn(context.Background(), 30)
 	if err != nil || deleted == 0 {
 		t.Fatalf("expected retention cleanup to delete aged samples, deleted=%d err=%v", deleted, err)
+	}
+}
+
+func TestGetHostDetailAndWebSocketStreaming(t *testing.T) {
+	env := setupTestEnv(t, 100)
+	c := newClient(t)
+
+	_, reg := doJSON(t, c, http.MethodPost, env.srv.URL+"/api/v1/auth/register", "", "", map[string]any{
+		"email": "ws-user@pulseops.io", "full_name": "WS User", "password": "StrongPass123!",
+	})
+	jwtTok := reg["access_token"].(string)
+	_, me := doJSON(t, c, http.MethodGet, env.srv.URL+"/api/v1/auth/me", jwtTok, "", nil)
+	orgID := me["memberships"].([]any)[0].(map[string]any)["organization_id"].(string)
+	_, wsList := doJSON(t, c, http.MethodGet, fmt.Sprintf("%s/api/v1/organizations/%s/workspaces", env.srv.URL, orgID), jwtTok, "", nil)
+	wsID := wsList["workspaces"].([]any)[0].(map[string]any)["id"].(string)
+
+	_, tokRes := doJSON(t, c, http.MethodPost, fmt.Sprintf("%s/api/v1/organizations/%s/workspaces/%s/agent-tokens", env.srv.URL, orgID, wsID), jwtTok, "", map[string]any{
+		"name": "ws-agent",
+	})
+	enrollTok := tokRes["raw_token"].(string)
+	_, regAgent := doJSON(t, newClient(t), http.MethodPost, env.srv.URL+"/api/v1/agent/register", enrollTok, "", map[string]any{
+		"agent_uid": "ws-box-1", "machine_id": "ws-box-1", "version": "0.2.5",
+		"hostname": "WS-HOST", "os": "windows", "arch": "amd64", "cpu_cores": 8,
+	})
+	hostID := regAgent["host_id"].(string)
+	runTok := regAgent["runtime_token"].(string)
+
+	// Verify GetHostDetail endpoint
+	resp, detail := doJSON(t, c, http.MethodGet, fmt.Sprintf("%s/api/v1/organizations/%s/workspaces/%s/hosts/%s", env.srv.URL, orgID, wsID, hostID), jwtTok, "", nil)
+	if resp.StatusCode != http.StatusOK || detail["host"].(map[string]any)["hostname"] != "WS-HOST" {
+		t.Fatalf("GetHostDetail failed: %d %v", resp.StatusCode, detail)
+	}
+
+	// Connect WebSocket and authenticate
+	wsURL := "ws" + strings.TrimPrefix(env.srv.URL, "http") + fmt.Sprintf("/api/v1/ws/organizations/%s/workspaces/%s", orgID, wsID)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("websocket dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	if err := conn.WriteJSON(map[string]any{"type": "auth", "token": jwtTok}); err != nil {
+		t.Fatalf("write auth frame: %v", err)
+	}
+	var authAck map[string]any
+	if err := conn.ReadJSON(&authAck); err != nil || authAck["type"] != "auth_ok" {
+		t.Fatalf("expected auth_ok, got %v err=%v", authAck, err)
+	}
+
+	// Ingest metric sample -> expect real-time WebSocket broadcast
+	resp, _ = doJSON(t, newClient(t), http.MethodPost, env.srv.URL+"/api/v1/agent/metrics", runTok, "", map[string]any{
+		"samples": []map[string]any{{
+			"sample_id":       uuid.NewString(),
+			"collected_at":    time.Now().UTC(),
+			"cpu_usage_pct":   77.7,
+			"memory_used_pct": 55.5,
+		}},
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("ingest failed: %d", resp.StatusCode)
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var ev map[string]any
+	if err := conn.ReadJSON(&ev); err != nil {
+		t.Fatalf("read ws broadcast failed: %v", err)
+	}
+	if ev["type"] != "metric_sample" || ev["hostname"] != "WS-HOST" {
+		t.Fatalf("unexpected ws event: %v", ev)
 	}
 }

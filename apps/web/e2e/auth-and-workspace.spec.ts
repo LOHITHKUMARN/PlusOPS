@@ -48,7 +48,9 @@ test.describe('PulseOps Phase 1.5 E2E', () => {
     await page.getByRole('button', { name: 'Assign' }).click();
     await expect(page.getByText(memberEmail)).toBeVisible();
 
-    // 6b. Navigate to Hosts, generate an Agent Token, and revoke it
+    // 6b. Navigate to Live Monitoring and Hosts, generate an Agent Token, and revoke it
+    await page.getByRole('button', { name: /Live Monitoring/i }).click();
+    await expect(page.getByRole('heading', { name: 'Live Monitoring' })).toBeVisible();
     await page.getByRole('button', { name: /Hosts/i }).click();
     await expect(page.getByText('Monitored Hosts')).toBeVisible();
     await page.getByPlaceholder('Token name (e.g. windows-laptop)').fill('e2e-win-host');

@@ -14,6 +14,7 @@ import { AuthView } from './components/AuthView';
 import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { HostsView } from './components/HostsView';
+import { LiveMonitoringView } from './components/LiveMonitoringView';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -195,6 +196,8 @@ export function App() {
               apiStatus={apiStatus}
               onRefreshOrgData={() => loadOrgDetails(activeOrgId)}
             />
+          ) : activePage === 'live' && activeOrg && activeWorkspaceId ? (
+            <LiveMonitoringView orgId={activeOrg.id} workspaceId={activeWorkspaceId} />
           ) : activePage === 'hosts' && activeOrg && activeWorkspaceId ? (
             <HostsView
               orgId={activeOrg.id}

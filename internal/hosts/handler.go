@@ -22,6 +22,7 @@ import (
 	"github.com/pulseops/pulseops/internal/metrics"
 	"github.com/pulseops/pulseops/internal/organizations"
 	"github.com/pulseops/pulseops/internal/rbac"
+	"github.com/pulseops/pulseops/internal/realtime"
 	"github.com/pulseops/pulseops/internal/security"
 )
 
@@ -45,16 +46,18 @@ const (
 type Handler struct {
 	pool      *pgxpool.Pool
 	collector *metrics.Collector
+	hub       *realtime.Hub
 	audit     *audit.Recorder
 	cfg       *config.Config
 	logger    *slog.Logger
 }
 
 // NewHandler creates a hosts Handler.
-func NewHandler(pool *pgxpool.Pool, collector *metrics.Collector, auditRec *audit.Recorder, cfg *config.Config, logger *slog.Logger) *Handler {
+func NewHandler(pool *pgxpool.Pool, collector *metrics.Collector, hub *realtime.Hub, auditRec *audit.Recorder, cfg *config.Config, logger *slog.Logger) *Handler {
 	return &Handler{
 		pool:      pool,
 		collector: collector,
+		hub:       hub,
 		audit:     auditRec,
 		cfg:       cfg,
 		logger:    logger,
@@ -487,6 +490,14 @@ func (h *Handler) Heartbeat(c *gin.Context) {
 	}
 
 	_, _ = h.pool.Exec(ctx, `UPDATE hosts SET status = 'online', last_seen_at = NOW(), updated_at = NOW() WHERE id = $1`, hostID)
+	h.hub.Broadcast(c.MustGet(contextAgentWorkspaceIDKey).(uuid.UUID), realtime.Event{
+		Type:        "host_heartbeat",
+		WorkspaceID: c.MustGet(contextAgentWorkspaceIDKey).(uuid.UUID),
+		HostID:      hostID,
+		Hostname:    c.GetString(contextAgentHostnameKey),
+		Timestamp:   time.Now().UTC(),
+		Payload:     gin.H{"status": "online", "buffer_depth": req.BufferDepth},
+	})
 	c.JSON(http.StatusOK, gin.H{
 		"status":                "ok",
 		"sampling_interval_sec": clampSamplingInterval(interval),
@@ -635,6 +646,15 @@ func (h *Handler) IngestMetrics(c *gin.Context) {
 		DroppedSamples:    req.DroppedSamples,
 	})
 
+	h.hub.Broadcast(wsID, realtime.Event{
+		Type:        "metric_sample",
+		WorkspaceID: wsID,
+		HostID:      hostID,
+		Hostname:    hostname,
+		Timestamp:   latest.CollectedAt,
+		Payload:     latest,
+	})
+
 	c.JSON(http.StatusAccepted, gin.H{
 		"accepted":     accepted,
 		"deduplicated": deduplicated,
@@ -761,6 +781,60 @@ func (h *Handler) ListHosts(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"hosts": hosts})
+}
+
+// GetHostDetail returns a single host's metadata, lifecycle state, and latest snapshot (viewer+).
+func (h *Handler) GetHostDetail(c *gin.Context) {
+	orgID, wsID, ok := organizations.RequireWorkspaceRole(h.pool, c, rbac.RoleViewer)
+	if !ok {
+		return
+	}
+	hostID, err := uuid.Parse(c.Param("hostId"))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid host id", "code": "bad_request", "request_id": c.GetString("request_id")})
+		return
+	}
+
+	var item hostSummaryDTO
+	err = h.pool.QueryRow(c.Request.Context(), `
+		SELECT h.id, h.machine_id, h.hostname, h.os, h.platform, h.arch, h.ip_address,
+		       h.cpu_cores, h.physical_cores, h.total_memory_bytes, h.swap_total_bytes,
+		       CASE
+		           WHEN COALESCE(a.last_heartbeat_at, h.last_seen_at) > NOW() - make_interval(secs => $4) THEN 'online'
+		           WHEN COALESCE(a.last_heartbeat_at, h.last_seen_at) > NOW() - make_interval(secs => $5) THEN 'stale'
+		           ELSE 'offline'
+		       END AS lifecycle_status,
+		       h.last_seen_at, a.last_heartbeat_at, h.last_telemetry_at,
+		       COALESCE(a.version, ''), COALESCE(a.buffer_depth, 0), COALESCE(a.dropped_samples, 0),
+		       COALESCE(m.cpu_usage_pct, 0), COALESCE(m.memory_used_pct, 0), COALESCE(m.swap_used_pct, 0),
+		       COALESCE(m.disk_used_pct, 0), COALESCE(m.net_rx_bytes_sec, 0), COALESCE(m.net_tx_bytes_sec, 0),
+		       COALESCE(m.uptime_seconds, 0), COALESCE(m.process_count, 0)
+		FROM hosts h
+		LEFT JOIN agents a ON a.host_id = h.id
+		LEFT JOIN LATERAL (
+			SELECT cpu_usage_pct, memory_used_pct, swap_used_pct, disk_used_pct,
+			       net_rx_bytes_sec, net_tx_bytes_sec, uptime_seconds, process_count
+			FROM host_metric_samples s
+			WHERE s.host_id = h.id
+			ORDER BY s.collected_at DESC
+			LIMIT 1
+		) m ON TRUE
+		WHERE h.organization_id = $1 AND h.workspace_id = $2 AND h.id = $3
+	`, orgID, wsID, hostID, h.cfg.HostStaleAfterSec, h.cfg.HostOfflineAfterSec).Scan(
+		&item.ID, &item.MachineID, &item.Hostname, &item.OS, &item.Platform, &item.Arch, &item.IPAddress,
+		&item.CPUCores, &item.PhysicalCores, &item.TotalMemoryBytes, &item.SwapTotalBytes,
+		&item.Status, &item.LastSeenAt, &item.LastHeartbeatAt, &item.LastTelemetryAt,
+		&item.AgentVersion, &item.BufferDepth, &item.DroppedSamples,
+		&item.CPUUsagePct, &item.MemoryUsedPct, &item.SwapUsedPct,
+		&item.DiskUsedPct, &item.NetRxBytesSec, &item.NetTxBytesSec,
+		&item.UptimeSeconds, &item.ProcessCount,
+	)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "host not found", "code": "not_found", "request_id": c.GetString("request_id")})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"host": item})
 }
 
 // GetHostMetrics returns bounded, paginated historical telemetry samples from PostgreSQL (viewer+).

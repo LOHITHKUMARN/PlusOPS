@@ -37,13 +37,13 @@ export const NAV_SECTIONS: NavSection[] = [
     title: 'OVERVIEW',
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'live', label: 'Live Monitoring', icon: Radio, phase: 'Phase 3' },
+      { id: 'live', label: 'Live Monitoring', icon: Radio },
     ],
   },
   {
     title: 'INFRASTRUCTURE',
     items: [
-      { id: 'hosts', label: 'Hosts', icon: Server, phase: 'Phase 2' },
+      { id: 'hosts', label: 'Hosts', icon: Server },
       { id: 'containers', label: 'Containers', icon: Box, phase: 'Phase 9' },
       { id: 'databases', label: 'Databases', icon: Database, phase: 'Phase 9' },
       { id: 'uptime', label: 'Uptime', icon: Globe, phase: 'Phase 4' },

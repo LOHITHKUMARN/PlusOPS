@@ -19,6 +19,7 @@ import (
 	"github.com/pulseops/pulseops/internal/hosts"
 	"github.com/pulseops/pulseops/internal/metrics"
 	"github.com/pulseops/pulseops/internal/organizations"
+	"github.com/pulseops/pulseops/internal/realtime"
 	"github.com/pulseops/pulseops/internal/security"
 )
 
@@ -32,9 +33,10 @@ func NewRouter(cfg *config.Config, pool *pgxpool.Pool, redisClient *redis.Client
 	rateLimiter := security.NewRateLimiter(redisClient)
 	auditRec := audit.NewRecorder(pool, log)
 	collector := metrics.NewCollector()
+	hub := realtime.NewHub(log)
 	authHandler := auth.NewHandler(pool, jwtMgr, auditRec, cfg, log)
 	orgHandler := organizations.NewHandler(pool, auditRec, log)
-	hostsHandler := hosts.NewHandler(pool, collector, auditRec, cfg, log)
+	hostsHandler := hosts.NewHandler(pool, collector, hub, auditRec, cfg, log)
 
 	router := gin.New()
 	if err := router.SetTrustedProxies(cfg.TrustedProxies); err != nil {
@@ -121,9 +123,12 @@ func NewRouter(cfg *config.Config, pool *pgxpool.Pool, redisClient *redis.Client
 			protected.POST("/organizations/:orgId/workspaces/:workspaceId/agent-tokens", hostsHandler.CreateAgentToken)
 			protected.DELETE("/organizations/:orgId/workspaces/:workspaceId/agent-tokens/:tokenId", hostsHandler.RevokeAgentToken)
 			protected.GET("/organizations/:orgId/workspaces/:workspaceId/hosts", hostsHandler.ListHosts)
+			protected.GET("/organizations/:orgId/workspaces/:workspaceId/hosts/:hostId", hostsHandler.GetHostDetail)
 			protected.GET("/organizations/:orgId/workspaces/:workspaceId/hosts/:hostId/metrics", hostsHandler.GetHostMetrics)
 			protected.POST("/organizations/:orgId/workspaces/:workspaceId/hosts/:hostId/revoke-credential", hostsHandler.RevokeHostCredential)
 		}
+
+		v1.GET("/ws/organizations/:orgId/workspaces/:workspaceId", hub.ServeWS(pool, jwtMgr, cfg.CORSAllowedOrigins))
 	}
 
 	return router, nil
